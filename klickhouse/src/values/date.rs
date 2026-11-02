@@ -1355,6 +1355,60 @@ mod jiff_tests {
     }
 
     #[test]
+    fn test_civil_date() {
+        for i in 0..30000u16 {
+            let date = Date(i);
+            let civil_date: jiff::civil::Date = date.into();
+            let new_date = Date::try_from(civil_date).unwrap();
+            assert_eq!(new_date, date);
+
+            let val = civil_date.to_sql(None).unwrap();
+            assert_eq!(val, Value::Date(date));
+            let parsed_civil: jiff::civil::Date =
+                FromSql::from_sql(&Type::Date, val).unwrap();
+            assert_eq!(parsed_civil, civil_date);
+        }
+    }
+
+    #[test]
+    fn test_civil_datetime() {
+        let dt = jiff::civil::date(2024, 6, 15).at(12, 34, 56, 789_000_000);
+        let val = dt.to_sql(None).unwrap();
+        let parsed_dt: jiff::civil::DateTime =
+            FromSql::from_sql(&Type::DateTime64(6, UTC), val).unwrap();
+        assert_eq!(parsed_dt, dt);
+
+        let dt_date: DateTime = dt.try_into().unwrap();
+        let roundtrip_dt: jiff::civil::DateTime = dt_date.try_into().unwrap();
+        assert_eq!(roundtrip_dt, jiff::civil::date(2024, 6, 15).at(12, 34, 56, 0));
+    }
+
+    #[test]
+    fn test_zoned() {
+        let tz = jiff::tz::TimeZone::get("America/New_York").unwrap();
+        let dt = jiff::civil::date(2024, 6, 15).at(12, 34, 56, 789_000_000);
+        let zoned = dt.to_zoned(tz).unwrap();
+
+        let val = zoned.clone().to_sql(None).unwrap();
+        let parsed_zoned: jiff::Zoned =
+            FromSql::from_sql(&Type::DateTime64(6, "America/New_York".parse::<Tz>().unwrap()), val).unwrap();
+        assert_eq!(parsed_zoned.timestamp(), zoned.timestamp());
+    }
+
+    #[test]
+    fn test_dyn_datetime64_helpers() {
+        let ts = jiff::Timestamp::new(1700000000, 123_456_789).unwrap();
+        let dyn_dt = DynDateTime64::try_from_timestamp(ts, 6).unwrap();
+        assert_eq!(dyn_dt.0, UTC);
+        assert_eq!(dyn_dt.1, 1700000000 * 1_000_000 + 123_456);
+        assert_eq!(dyn_dt.2, 6);
+
+        let dyn_ts: jiff::Timestamp = dyn_dt.try_into().unwrap();
+        assert_eq!(dyn_ts.as_second(), 1700000000);
+        assert_eq!(dyn_ts.subsec_nanosecond(), 123_456_000);
+    }
+
+    #[test]
     fn test_consistency_with_str() {
         let test_date = "2022-04-22T00:00:00Z";
         let jiff_ts: jiff::Timestamp = test_date.parse().unwrap();
