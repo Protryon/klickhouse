@@ -3,7 +3,7 @@ use std::io::Cursor;
 use crate::Result;
 use crate::{
     Date, DateTime, DynDateTime64, i256,
-    types::{DeserializerState, SerializerState},
+    types::{DeserializerState, SerializerState, UTC},
     u256,
     values::{self, Value},
 };
@@ -401,13 +401,13 @@ async fn roundtrip_date() {
 #[tokio::test]
 async fn roundtrip_datetime() {
     let values = &[
-        Value::DateTime(DateTime(chrono_tz::UTC, 0)),
-        Value::DateTime(DateTime(chrono_tz::UTC, 323463434)),
-        Value::DateTime(DateTime(chrono_tz::UTC, 45345345)),
+        Value::DateTime(DateTime(UTC, 0)),
+        Value::DateTime(DateTime(UTC, 323463434)),
+        Value::DateTime(DateTime(UTC, 45345345)),
     ];
     assert_eq!(
         &values[..],
-        roundtrip_values(&Type::DateTime(chrono_tz::UTC), &values[..])
+        roundtrip_values(&Type::DateTime(UTC), &values[..])
             .await
             .unwrap()
     );
@@ -416,13 +416,13 @@ async fn roundtrip_datetime() {
 #[tokio::test]
 async fn roundtrip_datetime64() {
     let values = &[
-        Value::DateTime64(DynDateTime64(chrono_tz::UTC, 0, 3)),
-        Value::DateTime64(DynDateTime64(chrono_tz::UTC, 32346345634, 3)),
-        Value::DateTime64(DynDateTime64(chrono_tz::UTC, 4534564345, 3)),
+        Value::DateTime64(DynDateTime64(UTC, 0, 3)),
+        Value::DateTime64(DynDateTime64(UTC, 32346345634, 3)),
+        Value::DateTime64(DynDateTime64(UTC, 4534564345, 3)),
     ];
     assert_eq!(
         &values[..],
-        roundtrip_values(&Type::DateTime64(3, chrono_tz::UTC), &values[..])
+        roundtrip_values(&Type::DateTime64(3, UTC), &values[..])
             .await
             .unwrap()
     );

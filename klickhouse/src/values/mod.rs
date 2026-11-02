@@ -1,8 +1,7 @@
 use std::{borrow::Cow, fmt, hash::Hash};
 
-use chrono::{NaiveDate, SecondsFormat};
-use chrono_tz::Tz;
-
+#[allow(unused_imports)]
+use crate::types::Tz;
 use crate::{
     Result,
     convert::{FromSql, ToSql, unexpected_type},
@@ -396,25 +395,92 @@ impl fmt::Display for Value {
                 write!(f, "toUUID('{uuid}')")
             }
             Value::Date(date) => {
-                let chrono_date: NaiveDate = (*date).into();
-                write!(f, "{}", chrono_date.format("makeDate(%Y,%m,%d)"))
+                let (year, month, day) = days_to_ymd(date.0 as u32);
+                write!(f, "makeDate({year},{month:02},{day:02})")
             }
             Value::DateTime(datetime) => {
-                let chrono_date: chrono::DateTime<Tz> =
-                    (*datetime).try_into().map_err(|_| fmt::Error)?;
-                let string = chrono_date.to_rfc3339_opts(SecondsFormat::AutoSi, true);
-                write!(f, "parseDateTimeBestEffort('")?;
-                escape_string(f, &string)?;
-                write!(f, "')")
+                #[cfg(feature = "chrono")]
+                {
+                    let chrono_date: chrono::DateTime<Tz> =
+                        (*datetime).try_into().map_err(|_| fmt::Error)?;
+                    let string = chrono_date.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
+                    write!(f, "parseDateTimeBestEffort('")?;
+                    escape_string(f, &string)?;
+                    write!(f, "')")
+                }
+                #[cfg(all(not(feature = "chrono"), feature = "jiff"))]
+                {
+                    let ts = jiff::Timestamp::from_second(datetime.1 as i64)
+                        .map_err(|_| fmt::Error)?;
+                    let string = if let Ok(tz) = jiff::tz::TimeZone::get(datetime.0.name()) {
+                        ts.to_zoned(tz).to_string()
+                    } else {
+                        ts.to_string()
+                    };
+                    write!(f, "parseDateTimeBestEffort('")?;
+                    escape_string(f, &string)?;
+                    write!(f, "')")
+                }
+                #[cfg(all(not(feature = "chrono"), not(feature = "jiff")))]
+                {
+                    let days = datetime.1 / 86400;
+                    let rem = datetime.1 % 86400;
+                    let (year, month, day) = days_to_ymd(days);
+                    let hour = rem / 3600;
+                    let minute = (rem % 3600) / 60;
+                    let sec = rem % 60;
+                    let string = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{sec:02}Z");
+                    write!(f, "parseDateTimeBestEffort('")?;
+                    escape_string(f, &string)?;
+                    write!(f, "')")
+                }
             }
             Value::DateTime64(datetime) => {
-                let chrono_date: chrono::DateTime<Tz> =
-                    FromSql::from_sql(&Type::DateTime64(datetime.2, datetime.0), self.clone())
+                #[cfg(feature = "chrono")]
+                {
+                    let chrono_date: chrono::DateTime<Tz> =
+                        FromSql::from_sql(&Type::DateTime64(datetime.2, datetime.0), self.clone())
+                            .map_err(|_| fmt::Error)?;
+                    let string = chrono_date.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
+                    write!(f, "parseDateTime64BestEffort('")?;
+                    escape_string(f, &string)?;
+                    write!(f, "', {})", datetime.2)
+                }
+                #[cfg(all(not(feature = "chrono"), feature = "jiff"))]
+                {
+                    let seconds = (datetime.1 / 10u64.pow(datetime.2 as u32)) as i64;
+                    let sub = (datetime.1 % 10u64.pow(datetime.2 as u32))
+                        * 10u64.pow(9 - datetime.2 as u32);
+                    let ts = jiff::Timestamp::new(seconds, sub as i32)
                         .map_err(|_| fmt::Error)?;
-                let string = chrono_date.to_rfc3339_opts(SecondsFormat::AutoSi, true);
-                write!(f, "parseDateTime64BestEffort('")?;
-                escape_string(f, &string)?;
-                write!(f, "', {})", datetime.2)
+                    let string = if let Ok(tz) = jiff::tz::TimeZone::get(datetime.0.name()) {
+                        ts.to_zoned(tz).to_string()
+                    } else {
+                        ts.to_string()
+                    };
+                    write!(f, "parseDateTime64BestEffort('")?;
+                    escape_string(f, &string)?;
+                    write!(f, "', {})", datetime.2)
+                }
+                #[cfg(all(not(feature = "chrono"), not(feature = "jiff")))]
+                {
+                    let seconds = datetime.1 / 10u64.pow(datetime.2 as u32);
+                    let sub = datetime.1 % 10u64.pow(datetime.2 as u32);
+                    let days = (seconds / 86400) as u32;
+                    let rem = (seconds % 86400) as u32;
+                    let (year, month, day) = days_to_ymd(days);
+                    let hour = rem / 3600;
+                    let minute = (rem % 3600) / 60;
+                    let sec = rem % 60;
+                    let string = if datetime.2 > 0 {
+                        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{sec:02}.{sub:0prec$}Z", prec = datetime.2)
+                    } else {
+                        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{sec:02}Z")
+                    };
+                    write!(f, "parseDateTime64BestEffort('")?;
+                    escape_string(f, &string)?;
+                    write!(f, "', {})", datetime.2)
+                }
             }
             Value::Enum8(x) => write!(f, "{x}"),
             Value::Enum16(x) => write!(f, "{x}"),
