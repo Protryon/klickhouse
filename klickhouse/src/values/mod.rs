@@ -413,7 +413,7 @@ impl fmt::Display for Value {
                     let ts = jiff::Timestamp::from_second(datetime.1 as i64)
                         .map_err(|_| fmt::Error)?;
                     let string = if let Ok(tz) = jiff::tz::TimeZone::get(datetime.0.name()) {
-                        ts.to_zoned(tz).to_string()
+                        ts.to_zoned_datetime(tz).to_string()
                     } else {
                         ts.to_string()
                     };
@@ -454,7 +454,7 @@ impl fmt::Display for Value {
                     let ts = jiff::Timestamp::new(seconds, sub as i32)
                         .map_err(|_| fmt::Error)?;
                     let string = if let Ok(tz) = jiff::tz::TimeZone::get(datetime.0.name()) {
-                        ts.to_zoned(tz).to_string()
+                        ts.to_zoned_datetime(tz).to_string()
                     } else {
                         ts.to_string()
                     };
