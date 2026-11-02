@@ -19,6 +19,14 @@ name = "test"
 path = "tests/main.rs"
 
 [[example]]
+name = "basic"
+required-features = ["chrono", "derive"]
+
+[[example]]
+name = "jiff"
+required-features = ["jiff", "derive"]
+
+[[example]]
 name = "pool"
 required-features = ["bb8"]
 
