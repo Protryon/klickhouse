@@ -2,6 +2,7 @@
 use std::num::TryFromIntError;
 
 #[cfg(feature = "chrono")]
+#[allow(unused_imports)]
 use chrono::{Duration, FixedOffset, NaiveDate, ParseError, TimeZone, Utc};
 
 #[allow(unused_imports)]
@@ -193,6 +194,54 @@ impl From<chrono::NaiveDate> for Date {
                 .signed_duration_since(NaiveDate::from_ymd_opt(1970, 1, 1).unwrap())
                 .num_days() as u16,
         )
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl From<Date> for jiff::civil::Date {
+    fn from(date: Date) -> Self {
+        let (y, m, d) = days_to_ymd(date.0 as u32);
+        jiff::civil::Date::new(y as i16, m as i8, d as i8).unwrap()
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl TryFrom<jiff::civil::Date> for Date {
+    type Error = KlickhouseError;
+
+    fn try_from(date: jiff::civil::Date) -> Result<Self> {
+        let epoch = jiff::civil::Date::new(1970, 1, 1).unwrap();
+        let days = date
+            .since(epoch)
+            .map_err(|e| KlickhouseError::DeserializeError(e.to_string()))?
+            .get_days();
+        if days < 0 || days > u16::MAX as i32 {
+            return Err(KlickhouseError::DeserializeError(
+                "Date out of range".to_string(),
+            ));
+        }
+        Ok(Date(days as u16))
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl ToSql for jiff::civil::Date {
+    fn to_sql(self, _type_hint: Option<&Type>) -> Result<Value> {
+        let date: Date = self.try_into()?;
+        Ok(Value::Date(date))
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl FromSql for jiff::civil::Date {
+    fn from_sql(type_: &Type, value: Value) -> Result<Self> {
+        if !matches!(type_, Type::Date) {
+            return Err(unexpected_type(type_));
+        }
+        match value {
+            Value::Date(x) => Ok(x.into()),
+            _ => unimplemented!(),
+        }
     }
 }
 
@@ -408,6 +457,85 @@ impl TryFrom<chrono::DateTime<Utc>> for DateTime {
 
     fn try_from(other: chrono::DateTime<chrono::Utc>) -> Result<Self, TryFromIntError> {
         Ok(Self(UTC, other.timestamp().try_into()?))
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl TryFrom<DateTime> for jiff::Timestamp {
+    type Error = jiff::Error;
+
+    fn try_from(date: DateTime) -> std::result::Result<Self, Self::Error> {
+        jiff::Timestamp::from_second(date.1 as i64)
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl TryFrom<DateTime> for jiff::Zoned {
+    type Error = KlickhouseError;
+
+    fn try_from(date: DateTime) -> Result<Self> {
+        let ts = jiff::Timestamp::from_second(date.1 as i64)
+            .map_err(|e| KlickhouseError::DeserializeError(e.to_string()))?;
+        let tz = jiff::tz::TimeZone::get(date.0.name())
+            .map_err(|e| KlickhouseError::DeserializeError(e.to_string()))?;
+        Ok(ts.to_zoned(tz))
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl TryFrom<DateTime> for jiff::civil::DateTime {
+    type Error = KlickhouseError;
+
+    fn try_from(date: DateTime) -> Result<Self> {
+        let zoned: jiff::Zoned = date.try_into()?;
+        Ok(zoned.datetime())
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl TryFrom<jiff::Timestamp> for DateTime {
+    type Error = TryFromIntError;
+
+    fn try_from(ts: jiff::Timestamp) -> std::result::Result<Self, Self::Error> {
+        let seconds: u32 = ts.as_second().try_into()?;
+        Ok(Self(UTC, seconds))
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl TryFrom<jiff::Zoned> for DateTime {
+    type Error = KlickhouseError;
+
+    fn try_from(zoned: jiff::Zoned) -> Result<Self> {
+        let tz = if let Some(iana) = zoned.time_zone().iana_name() {
+            iana.parse::<Tz>()
+                .map_err(|e| KlickhouseError::DeserializeError(format!("{e}")))?
+        } else {
+            UTC
+        };
+        let seconds: u32 = zoned
+            .timestamp()
+            .as_second()
+            .try_into()
+            .map_err(|e: TryFromIntError| KlickhouseError::DeserializeError(e.to_string()))?;
+        Ok(Self(tz, seconds))
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl TryFrom<jiff::civil::DateTime> for DateTime {
+    type Error = KlickhouseError;
+
+    fn try_from(dt: jiff::civil::DateTime) -> Result<Self> {
+        let zoned = dt
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .map_err(|e| KlickhouseError::DeserializeError(e.to_string()))?;
+        let seconds: u32 = zoned
+            .timestamp()
+            .as_second()
+            .try_into()
+            .map_err(|e: TryFromIntError| KlickhouseError::DeserializeError(e.to_string()))?;
+        Ok(Self(UTC, seconds))
     }
 }
 
@@ -852,6 +980,387 @@ impl TryFrom<DynDateTime64> for chrono::DateTime<FixedOffset> {
             .timestamp_opt(seconds.try_into()?, units_ns.try_into()?)
             .unwrap()
             .fixed_offset())
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl ToSql for jiff::Timestamp {
+    fn to_sql(self, _type_hint: Option<&Type>) -> Result<Value> {
+        let seconds: u64 = self.as_second().try_into().map_err(|e: TryFromIntError| {
+            KlickhouseError::DeserializeError(format!(
+                "failed to convert Timestamp to DateTime64: {e:?}"
+            ))
+        })?;
+        let nanos = self.subsec_nanosecond() as u64;
+        let micros = seconds * 1_000_000 + nanos / 1000;
+        Ok(Value::DateTime64(DynDateTime64(UTC, micros, 6)))
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl FromSql for jiff::Timestamp {
+    fn from_sql(type_: &Type, value: Value) -> Result<Self> {
+        if !matches!(type_, Type::DateTime64(_, _) | Type::DateTime(_)) {
+            return Err(unexpected_type(type_));
+        }
+        match value {
+            Value::DateTime64(datetime) => {
+                let seconds = datetime.1 / 10u64.pow(datetime.2 as u32);
+                let units = datetime.1 % 10u64.pow(datetime.2 as u32);
+                let units_ns = units * 10u64.pow(9 - datetime.2 as u32);
+                let (seconds, units_ns): (i64, i32) = seconds
+                    .try_into()
+                    .and_then(|k| Ok((k, units_ns.try_into()?)))
+                    .map_err(|e: TryFromIntError| {
+                        KlickhouseError::DeserializeError(format!(
+                            "failed to convert DateTime64: {e:?}"
+                        ))
+                    })?;
+                jiff::Timestamp::new(seconds, units_ns).map_err(|e| {
+                    KlickhouseError::DeserializeError(format!(
+                        "failed to convert DateTime64: {e:?}"
+                    ))
+                })
+            }
+            Value::DateTime(date) => {
+                jiff::Timestamp::from_second(date.1 as i64).map_err(|e| {
+                    KlickhouseError::DeserializeError(format!("failed to convert DateTime: {e:?}"))
+                })
+            }
+            _ => unimplemented!(),
+        }
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl ToSql for jiff::Zoned {
+    fn to_sql(self, _type_hint: Option<&Type>) -> Result<Value> {
+        let tz = if let Some(iana) = self.time_zone().iana_name() {
+            iana.parse::<Tz>()
+                .map_err(|e| KlickhouseError::DeserializeError(format!("{e}")))?
+        } else {
+            UTC
+        };
+        let seconds: u64 = self
+            .timestamp()
+            .as_second()
+            .try_into()
+            .map_err(|e: TryFromIntError| {
+                KlickhouseError::DeserializeError(format!(
+                    "failed to convert Zoned to DateTime64: {e:?}"
+                ))
+            })?;
+        let nanos = self.timestamp().subsec_nanosecond() as u64;
+        let micros = seconds * 1_000_000 + nanos / 1000;
+        Ok(Value::DateTime64(DynDateTime64(tz, micros, 6)))
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl FromSql for jiff::Zoned {
+    fn from_sql(type_: &Type, value: Value) -> Result<Self> {
+        if !matches!(type_, Type::DateTime64(_, _) | Type::DateTime(_)) {
+            return Err(unexpected_type(type_));
+        }
+        match value {
+            Value::DateTime64(datetime) => {
+                let seconds = datetime.1 / 10u64.pow(datetime.2 as u32);
+                let units = datetime.1 % 10u64.pow(datetime.2 as u32);
+                let units_ns = units * 10u64.pow(9 - datetime.2 as u32);
+                let (seconds, units_ns): (i64, i32) = seconds
+                    .try_into()
+                    .and_then(|k| Ok((k, units_ns.try_into()?)))
+                    .map_err(|e: TryFromIntError| {
+                        KlickhouseError::DeserializeError(format!(
+                            "failed to convert DateTime64: {e:?}"
+                        ))
+                    })?;
+                let ts = jiff::Timestamp::new(seconds, units_ns).map_err(|e| {
+                    KlickhouseError::DeserializeError(format!(
+                        "failed to convert DateTime64: {e:?}"
+                    ))
+                })?;
+                let tz = jiff::tz::TimeZone::get(datetime.0.name()).map_err(|e| {
+                    KlickhouseError::DeserializeError(format!("failed to get TimeZone: {e:?}"))
+                })?;
+                Ok(ts.to_zoned(tz))
+            }
+            Value::DateTime(date) => {
+                let ts = jiff::Timestamp::from_second(date.1 as i64).map_err(|e| {
+                    KlickhouseError::DeserializeError(format!("failed to convert DateTime: {e:?}"))
+                })?;
+                let tz = jiff::tz::TimeZone::get(date.0.name()).map_err(|e| {
+                    KlickhouseError::DeserializeError(format!("failed to get TimeZone: {e:?}"))
+                })?;
+                Ok(ts.to_zoned(tz))
+            }
+            _ => unimplemented!(),
+        }
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl ToSql for jiff::civil::DateTime {
+    fn to_sql(self, type_hint: Option<&Type>) -> Result<Value> {
+        let zoned = self
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .map_err(|e| KlickhouseError::DeserializeError(e.to_string()))?;
+        zoned.to_sql(type_hint)
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl FromSql for jiff::civil::DateTime {
+    fn from_sql(type_: &Type, value: Value) -> Result<Self> {
+        let zoned = jiff::Zoned::from_sql(type_, value)?;
+        Ok(zoned.datetime())
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl<const PRECISION: usize> TryFrom<DateTime64<PRECISION>> for jiff::Timestamp {
+    type Error = KlickhouseError;
+
+    fn try_from(date: DateTime64<PRECISION>) -> Result<Self> {
+        let seconds = (date.1 / 10u64.pow(PRECISION as u32)) as i64;
+        let units = date.1 % 10u64.pow(PRECISION as u32);
+        let units_ns = (units * 10u64.pow(9 - PRECISION as u32)) as i32;
+        jiff::Timestamp::new(seconds, units_ns).map_err(|e| {
+            KlickhouseError::DeserializeError(format!("failed to convert DateTime64: {e:?}"))
+        })
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl TryFrom<DynDateTime64> for jiff::Timestamp {
+    type Error = KlickhouseError;
+
+    fn try_from(date: DynDateTime64) -> Result<Self> {
+        let seconds = (date.1 / 10u64.pow(date.2 as u32)) as i64;
+        let units = date.1 % 10u64.pow(date.2 as u32);
+        let units_ns = (units * 10u64.pow(9 - date.2 as u32)) as i32;
+        jiff::Timestamp::new(seconds, units_ns).map_err(|e| {
+            KlickhouseError::DeserializeError(format!("failed to convert DynDateTime64: {e:?}"))
+        })
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl<const PRECISION: usize> TryFrom<DateTime64<PRECISION>> for jiff::Zoned {
+    type Error = KlickhouseError;
+
+    fn try_from(date: DateTime64<PRECISION>) -> Result<Self> {
+        let ts: jiff::Timestamp = date.try_into()?;
+        let tz = jiff::tz::TimeZone::get(date.0.name())
+            .map_err(|e| KlickhouseError::DeserializeError(e.to_string()))?;
+        Ok(ts.to_zoned(tz))
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl TryFrom<DynDateTime64> for jiff::Zoned {
+    type Error = KlickhouseError;
+
+    fn try_from(date: DynDateTime64) -> Result<Self> {
+        let ts: jiff::Timestamp = date.try_into()?;
+        let tz = jiff::tz::TimeZone::get(date.0.name())
+            .map_err(|e| KlickhouseError::DeserializeError(e.to_string()))?;
+        Ok(ts.to_zoned(tz))
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl<const PRECISION: usize> TryFrom<DateTime64<PRECISION>> for jiff::civil::DateTime {
+    type Error = KlickhouseError;
+
+    fn try_from(date: DateTime64<PRECISION>) -> Result<Self> {
+        let zoned: jiff::Zoned = date.try_into()?;
+        Ok(zoned.datetime())
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl TryFrom<DynDateTime64> for jiff::civil::DateTime {
+    type Error = KlickhouseError;
+
+    fn try_from(date: DynDateTime64) -> Result<Self> {
+        let zoned: jiff::Zoned = date.try_into()?;
+        Ok(zoned.datetime())
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl<const PRECISION: usize> TryFrom<jiff::Timestamp> for DateTime64<PRECISION> {
+    type Error = TryFromIntError;
+
+    fn try_from(ts: jiff::Timestamp) -> std::result::Result<Self, Self::Error> {
+        let seconds: u64 = ts.as_second().try_into()?;
+        let sub_seconds: u64 = ts.subsec_nanosecond() as u64;
+        let total =
+            seconds * 10u64.pow(PRECISION as u32) + sub_seconds / 10u64.pow(9 - PRECISION as u32);
+        Ok(Self(UTC, total))
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl<const PRECISION: usize> TryFrom<jiff::Zoned> for DateTime64<PRECISION> {
+    type Error = KlickhouseError;
+
+    fn try_from(zoned: jiff::Zoned) -> Result<Self> {
+        let tz = if let Some(iana) = zoned.time_zone().iana_name() {
+            iana.parse::<Tz>()
+                .map_err(|e| KlickhouseError::DeserializeError(format!("{e}")))?
+        } else {
+            UTC
+        };
+        let seconds: u64 = zoned
+            .timestamp()
+            .as_second()
+            .try_into()
+            .map_err(|e: TryFromIntError| KlickhouseError::DeserializeError(e.to_string()))?;
+        let sub_seconds: u64 = zoned.timestamp().subsec_nanosecond() as u64;
+        let total =
+            seconds * 10u64.pow(PRECISION as u32) + sub_seconds / 10u64.pow(9 - PRECISION as u32);
+        Ok(Self(tz, total))
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl<const PRECISION: usize> TryFrom<jiff::civil::DateTime> for DateTime64<PRECISION> {
+    type Error = KlickhouseError;
+
+    fn try_from(dt: jiff::civil::DateTime) -> Result<Self> {
+        let zoned = dt
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .map_err(|e| KlickhouseError::DeserializeError(e.to_string()))?;
+        zoned.try_into()
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl DynDateTime64 {
+    pub fn try_from_timestamp(
+        ts: jiff::Timestamp,
+        precision: usize,
+    ) -> std::result::Result<Self, TryFromIntError> {
+        let seconds: u64 = ts.as_second().try_into()?;
+        let sub_seconds: u64 = ts.subsec_nanosecond() as u64;
+        let total =
+            seconds * 10u64.pow(precision as u32) + sub_seconds / 10u64.pow(9 - precision as u32);
+        Ok(Self(UTC, total, precision))
+    }
+
+    pub fn try_from_zoned(zoned: jiff::Zoned, precision: usize) -> Result<Self> {
+        let tz = if let Some(iana) = zoned.time_zone().iana_name() {
+            iana.parse::<Tz>()
+                .map_err(|e| KlickhouseError::DeserializeError(format!("{e}")))?
+        } else {
+            UTC
+        };
+        let seconds: u64 = zoned
+            .timestamp()
+            .as_second()
+            .try_into()
+            .map_err(|e: TryFromIntError| KlickhouseError::DeserializeError(e.to_string()))?;
+        let sub_seconds: u64 = zoned.timestamp().subsec_nanosecond() as u64;
+        let total =
+            seconds * 10u64.pow(precision as u32) + sub_seconds / 10u64.pow(9 - precision as u32);
+        Ok(Self(tz, total, precision))
+    }
+
+    pub fn try_from_civil_datetime(dt: jiff::civil::DateTime, precision: usize) -> Result<Self> {
+        let zoned = dt
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .map_err(|e| KlickhouseError::DeserializeError(e.to_string()))?;
+        Self::try_from_zoned(zoned, precision)
+    }
+}
+
+#[cfg(all(test, feature = "jiff"))]
+mod jiff_tests {
+    use super::*;
+
+    #[test]
+    fn test_date() {
+        for i in 0..30000u16 {
+            let date = Date(i);
+            let jiff_date: jiff::civil::Date = date.into();
+            let new_date = Date::try_from(jiff_date).unwrap();
+            assert_eq!(new_date, date);
+        }
+    }
+
+    #[test]
+    fn test_datetime() {
+        for i in (0..30000u32).map(|x| x * 10000) {
+            let date = DateTime(UTC, i);
+            let jiff_ts: jiff::Timestamp = date.try_into().unwrap();
+            let new_date = DateTime::try_from(jiff_ts).unwrap();
+            assert_eq!(new_date, date);
+
+            let jiff_zoned: jiff::Zoned = date.try_into().unwrap();
+            let new_date = DateTime::try_from(jiff_zoned).unwrap();
+            assert_eq!(new_date, date);
+        }
+    }
+
+    #[test]
+    fn test_datetime64() {
+        for i in (0..30000u64).map(|x| x * 10000) {
+            let date = DateTime64::<6>(UTC, i);
+            let jiff_ts: jiff::Timestamp = date.try_into().unwrap();
+            let new_date = DateTime64::try_from(jiff_ts).unwrap();
+            assert_eq!(new_date, date);
+
+            let jiff_zoned: jiff::Zoned = date.try_into().unwrap();
+            let new_date = DateTime64::try_from(jiff_zoned).unwrap();
+            assert_eq!(new_date, date);
+        }
+    }
+
+    #[test]
+    fn test_datetime64_precision() {
+        for i in (0..30000u64).map(|x| x * 10000) {
+            let date = DateTime64::<6>(UTC, i);
+            let date_value = date.to_sql(None).unwrap();
+            assert_eq!(date_value, Value::DateTime64(DynDateTime64(UTC, i, 6)));
+            let jiff_ts: jiff::Timestamp =
+                FromSql::from_sql(&Type::DateTime64(6, UTC), date_value).unwrap();
+            let new_date = DateTime64::try_from(jiff_ts).unwrap();
+            assert_eq!(new_date, date);
+        }
+    }
+
+    #[test]
+    fn test_datetime64_precision2() {
+        for i in (0..300u64).map(|x| x * 1000000) {
+            let jiff_time = jiff::Timestamp::new(i as i64, i as i32).unwrap();
+            let date = jiff_time.to_sql(None).unwrap();
+            let out_time: jiff::Timestamp =
+                FromSql::from_sql(&Type::DateTime64(9, UTC), date.clone()).unwrap();
+            assert_eq!(jiff_time, out_time);
+            let date = match date {
+                Value::DateTime64(mut datetime) => {
+                    datetime.2 -= 3;
+                    datetime.1 /= 1000;
+                    Value::DateTime64(datetime)
+                }
+                _ => unimplemented!(),
+            };
+            let out_time: jiff::Timestamp =
+                FromSql::from_sql(&Type::DateTime64(9, UTC), date.clone()).unwrap();
+
+            assert_eq!(jiff_time, out_time);
+        }
+    }
+
+    #[test]
+    fn test_consistency_with_str() {
+        let test_date = "2022-04-22T00:00:00Z";
+        let jiff_ts: jiff::Timestamp = test_date.parse().unwrap();
+        let date = DateTime(UTC, jiff_ts.as_second() as u32);
+        let date_ts: jiff::Timestamp = date.try_into().unwrap();
+        assert_eq!(jiff_ts, date_ts);
     }
 }
 
