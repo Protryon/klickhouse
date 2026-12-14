@@ -1,4 +1,4 @@
-use chrono_tz::UTC;
+use crate::types::UTC;
 #[cfg(feature = "bfloat16")]
 use half::bf16;
 use indexmap::IndexMap;

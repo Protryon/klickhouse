@@ -1,4 +1,101 @@
+#[cfg(feature = "chrono")]
 pub use chrono_tz::Tz;
+#[cfg(feature = "chrono")]
+pub use chrono_tz::UTC;
+
+#[cfg(not(feature = "chrono"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Tz(pub &'static str);
+
+#[cfg(not(feature = "chrono"))]
+pub const UTC: Tz = Tz("UTC");
+
+#[cfg(not(feature = "chrono"))]
+impl Tz {
+    pub const UTC: Self = UTC;
+
+    pub fn name(&self) -> &'static str {
+        self.0
+    }
+}
+
+#[cfg(not(feature = "chrono"))]
+impl Default for Tz {
+    fn default() -> Self {
+        Self::UTC
+    }
+}
+
+#[cfg(not(feature = "chrono"))]
+impl Display for Tz {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[cfg(not(feature = "chrono"))]
+impl FromStr for Tz {
+    type Err = KlickhouseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s.eq_ignore_ascii_case("UTC") {
+            return Ok(Self("UTC"));
+        }
+        #[cfg(feature = "jiff")]
+        {
+            if let Ok(tz) = jiff::tz::TimeZone::get(s) {
+                if let Some(iana_name) = tz.iana_name() {
+                    return Ok(Self(Box::leak(iana_name.to_string().into_boxed_str())));
+                }
+            }
+        }
+        Ok(Self(Box::leak(s.to_string().into_boxed_str())))
+    }
+}
+
+#[cfg(all(not(feature = "chrono"), feature = "jiff"))]
+impl TryFrom<Tz> for jiff::tz::TimeZone {
+    type Error = jiff::Error;
+
+    fn try_from(tz: Tz) -> std::result::Result<Self, Self::Error> {
+        jiff::tz::TimeZone::get(tz.0)
+    }
+}
+
+#[cfg(all(not(feature = "chrono"), feature = "jiff"))]
+impl TryFrom<&Tz> for jiff::tz::TimeZone {
+    type Error = jiff::Error;
+
+    fn try_from(tz: &Tz) -> std::result::Result<Self, Self::Error> {
+        jiff::tz::TimeZone::get(tz.0)
+    }
+}
+
+#[cfg(all(not(feature = "chrono"), feature = "jiff"))]
+impl TryFrom<jiff::tz::TimeZone> for Tz {
+    type Error = KlickhouseError;
+
+    fn try_from(tz: jiff::tz::TimeZone) -> Result<Self> {
+        if let Some(iana_name) = tz.iana_name() {
+            iana_name.parse()
+        } else {
+            Ok(UTC)
+        }
+    }
+}
+
+#[cfg(all(not(feature = "chrono"), feature = "jiff"))]
+impl TryFrom<&jiff::tz::TimeZone> for Tz {
+    type Error = KlickhouseError;
+
+    fn try_from(tz: &jiff::tz::TimeZone) -> Result<Self> {
+        if let Some(iana_name) = tz.iana_name() {
+            iana_name.parse()
+        } else {
+            Ok(UTC)
+        }
+    }
+}
 use futures_util::FutureExt;
 use std::fmt::Debug;
 use std::future::Future;
@@ -401,7 +498,7 @@ impl FromStr for Type {
                             })?,
                         )
                     } else if args.len() == 1 {
-                        Type::DateTime64(parse_precision(args[0])?, chrono_tz::UTC)
+                        Type::DateTime64(parse_precision(args[0])?, UTC)
                     } else {
                         return Err(KlickhouseError::TypeParseError(format!(
                             "bad arg count for DateTime64, expected 1 or 2 and got {}",
@@ -508,7 +605,7 @@ impl FromStr for Type {
             "String" => Type::String,
             "UUID" => Type::Uuid,
             "Date" => Type::Date,
-            "DateTime" => Type::DateTime(chrono_tz::UTC),
+            "DateTime" => Type::DateTime(UTC),
             "IPv4" => Type::Ipv4,
             "IPv6" => Type::Ipv6,
             "Point" => Type::Point,

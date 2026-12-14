@@ -70,7 +70,7 @@ pub use klickhouse_derive::Row;
 pub use client::*;
 pub use convert::*;
 pub use errors::*;
-pub use types::{Type, Tz};
+pub use types::{Type, Tz, UTC};
 pub use values::*;
 mod lock;
 pub use lock::ClickhouseLock;
